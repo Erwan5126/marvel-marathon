@@ -74,6 +74,8 @@ button{font-family:inherit}
 .fr-row{display:flex;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--border,#2a2a2a);cursor:pointer}
 .fr-row:hover{background:var(--bg3)}
 .fr-name{flex:1;font-weight:600}
+.fr-x{background:none;border:none;color:var(--muted);cursor:pointer;font-size:14px;padding:2px 6px;border-radius:4px}
+.fr-x:hover{color:#e74c3c;background:var(--bg3)}
 .fr-stats{font-size:12px;color:var(--muted)}
 .rt-row{display:flex;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border,#2a2a2a)}
 .rt-info{flex:1;min-width:0;display:flex;flex-direction:column;font-size:13px}
@@ -1144,11 +1146,14 @@ async function openFriends(){
   try {
     const snap = await db.collection('progress').get();
     const me = auth.currentUser && auth.currentUser.uid;
-    const users = snap.docs.filter(d => d.data().displayName && d.id !== me)
+    const mineDoc = snap.docs.find(d => d.id === me);
+    const hidden = (mineDoc && mineDoc.data().hiddenUsers) || [];
+    const users = snap.docs.filter(d => d.data().displayName && d.id !== me && !hidden.includes(d.id))
       .map(d => ({ uid: d.id, name: d.data().displayName }))
       .sort((a,b) => a.name.localeCompare(b.name));
-    if (!users.length){ box.innerHTML = '<div class="empty-msg" style="padding:16px">Aucun autre utilisateur pour l\'instant.</div>'; return; }
-    box.innerHTML = users.map(u => `<div class="fr-row" onclick="viewUser('${u.uid}', this.dataset.name)" data-name="${esc(u.name).replace(/"/g,'&quot;')}"><div class="fr-name">${esc(u.name)}</div><div class="fr-stats" id="frs-${u.uid}">…</div></div>`).join('');
+    if (!users.length){ box.innerHTML = '<div class="empty-msg" style="padding:16px">Aucun autre utilisateur à afficher.</div>' + (hidden.length ? `<div style="text-align:center"><a href="#" style="font-size:12px;color:var(--muted)" onclick="event.preventDefault();unhideAllFriends()">Réafficher les ${hidden.length} compte(s) masqué(s)</a></div>` : ''); return; }
+    box.innerHTML = users.map(u => `<div class="fr-row" onclick="viewUser('${u.uid}', this.dataset.name)" data-name="${esc(u.name).replace(/"/g,'&quot;')}"><div class="fr-name">${esc(u.name)}</div><div class="fr-stats" id="frs-${u.uid}">…</div><button class="fr-x" title="Retirer de ma liste" onclick="event.stopPropagation();hideFriend('${u.uid}', this)">✕</button></div>`).join('')
+      + (hidden.length ? `<div style="text-align:center;padding:10px"><a href="#" style="font-size:12px;color:var(--muted)" onclick="event.preventDefault();unhideAllFriends()">Réafficher les ${hidden.length} compte(s) masqué(s)</a></div>` : '');
     users.forEach(async u => {
       try {
         const its = await db.collection('progress').doc(u.uid).collection('items').get();
@@ -1161,6 +1166,19 @@ async function openFriends(){
   } catch(err){
     box.innerHTML = '<div class="empty-msg" style="padding:16px">Impossible de charger la liste : ' + esc(err.message) + '<br>(les règles Firestore doivent autoriser l\'admin à lire les données des autres comptes)</div>';
   }
+}
+// Retire un compte de MA liste de consultation (sans rien supprimer : liste mémorisée dans ma fiche)
+function hideFriend(uid, btn){
+  db.collection('progress').doc(auth.currentUser.uid)
+    .set({ hiddenUsers: firebase.firestore.FieldValue.arrayUnion(uid) }, { merge:true })
+    .then(() => { const row = btn.closest('.fr-row'); if (row) row.remove(); })
+    .catch(err => alert('Erreur : ' + err.message));
+}
+function unhideAllFriends(){
+  db.collection('progress').doc(auth.currentUser.uid)
+    .set({ hiddenUsers: firebase.firestore.FieldValue.delete() }, { merge:true })
+    .then(openFriends)
+    .catch(err => alert('Erreur : ' + err.message));
 }
 async function viewUser(uid, name){
   try {
