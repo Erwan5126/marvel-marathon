@@ -1257,7 +1257,29 @@ function progressRef(catalogId){
 
 function toggleWatchedFor(catalogId){
   const cur = progress[catalogId] || {};
-  progressRef(catalogId).set({ ...cur, watched: !cur.watched, watchDate: !cur.watched ? new Date().toISOString().slice(0,10) : (cur.watchDate||null) }, { merge:true });
+  const nowWatched = !cur.watched;
+  progressRef(catalogId).set({ ...cur, watched: nowWatched, watchDate: nowWatched ? new Date().toISOString().slice(0,10) : (cur.watchDate||null) }, { merge:true });
+  propagateToLinkedVersions(catalogId, nowWatched);
+}
+// Versions liées (original <-> version longue / ressortie) : proposer de les cocher / décocher ensemble
+function propagateToLinkedVersions(catalogId, watched){
+  if (viewingUid) return;
+  const d = catalog.find(x => x.id === catalogId);
+  if (!d) return;
+  const root = d.variantOf || d.id;
+  const others = catalog.filter(x => x.id !== catalogId && (x.id === root || x.variantOf === root) && !!progress[x.id]?.watched !== watched);
+  if (!others.length) return;
+  const names = others.map(x => '« ' + x.title + ' »').join(' et ');
+  const q = watched
+    ? `Considérer aussi ${names} comme vu ?`
+    : `Remettre aussi ${names} en « non vu » ?`;
+  setTimeout(() => {
+    if (!confirm(q)) return;
+    others.forEach(x => {
+      const c = progress[x.id] || {};
+      progressRef(x.id).set({ watched, watchDate: watched ? (c.watchDate || new Date().toISOString().slice(0,10)) : null }, { merge:true });
+    });
+  }, 50);
 }
 function toggleOwnedFor(catalogId){
   const cur = progress[catalogId] || {};
