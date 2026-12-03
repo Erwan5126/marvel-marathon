@@ -382,6 +382,16 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
   </div>
 </div>
 
+<!-- Distribution d'un programme (retirer un personnage de la recherche) -->
+<div class="overlay" id="castOverlay" style="z-index:110">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-title">Distribution</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">Retire un rôle pour que ce programme n'apparaisse plus quand on le cherche. « Rétablir » le remet.</p>
+    <div id="castEditorList" style="max-height:55vh;overflow:auto"></div>
+    <div class="btn-row"><button class="btn btn-secondary" onclick="closeOverlay('castOverlay')">Fermer</button></div>
+  </div>
+</div>
+
 <!-- Amis -->
 <div class="overlay" id="friendsOverlay">
   <div class="modal" style="max-width:520px">
@@ -485,6 +495,7 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
         <button class="btn btn-secondary" id="detailSummaryBtn" style="display:none" onclick="openSummary()">📖 Résumé</button>
         <button class="btn btn-secondary" id="detailAdminEdit" style="display:none" onclick="openEdit()">Modifier</button>
         <button class="btn btn-secondary" id="detailAdminRefresh" style="display:none" onclick="refreshProgramInfo()">↻ Rafraîchir infos</button>
+        <button class="btn btn-secondary" id="detailAdminCast" style="display:none" onclick="openCastEditor()">🎭 Distribution</button>
         <button class="btn btn-secondary" id="detailAdminVersion" style="display:none" onclick="openAddVersion()">➕ Ajouter une version</button>
         <button class="btn btn-secondary" id="detailAdminInherit" style="display:none" onclick="inheritPlacement()">↧ Reprendre le placement de l'original</button>
         <button class="btn btn-secondary" id="detailAdminAssign" style="display:none" onclick="openAssignFromDetail()">Univers</button>
@@ -1786,21 +1797,51 @@ function purgeAutofilledSearch(){
 window.addEventListener('pageshow', () => setTimeout(purgeAutofilledSearch, 100));
 
 // ── Recherche : titre, mais aussi personnages et acteurs de la distribution (champ d.cast) ──
+function openCastEditor(){
+  const d = catalog.find(x => x.id === currentDetailId);
+  if (!d || !Array.isArray(d.cast)) return;
+  renderCastEditor(d);
+  document.getElementById('castOverlay').classList.add('open');
+}
+function renderCastEditor(d){
+  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const ex = d.castExcluded || [];
+  document.getElementById('castEditorList').innerHTML = d.cast.map((m, i) => {
+    const off = ex.includes(castKey(m));
+    return `<div class="fr-row" style="cursor:default${off ? ';opacity:.5;text-decoration:line-through' : ''}">
+      <div class="fr-name">${esc(m.c || '—')} <span class="fr-stats">${esc(m.a)}</span></div>
+      <button class="btn btn-secondary" style="padding:3px 10px" onclick="toggleCastExcluded(${i})">${off ? 'Rétablir' : 'Retirer'}</button></div>`;
+  }).join('');
+}
+function toggleCastExcluded(i){
+  const d = catalog.find(x => x.id === currentDetailId);
+  if (!d || !d.cast[i]) return;
+  const key = castKey(d.cast[i]);
+  const ex = (d.castExcluded || []).slice();
+  const at = ex.indexOf(key);
+  if (at >= 0) ex.splice(at, 1); else ex.push(key);
+  d.castExcluded = ex; // affichage immédiat, Firestore confirme ensuite
+  renderCastEditor(d);
+  db.collection('catalog').doc(d.id).update({ castExcluded: ex.length ? ex : firebase.firestore.FieldValue.delete() })
+    .then(() => render())
+    .catch(err => alert('Erreur : ' + err.message));
+}
 function normSearch(t){ return String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }
 // Rôles marqués archive / non crédité / photo : TMDB les liste comme "présents" alors que le personnage n'apparaît pas vraiment
-function castEntryCounts(m){ return !/archiv|footage|non cr[ée]dit|uncredited|\(photo|\(voix d'archive|stock/i.test(m.c || ''); }
+function castKey(m){ return (m.c||'') + '|' + (m.a||''); }
+function castEntryCounts(m, d){ return !/archiv|footage|non cr[ée]dit|uncredited|\(photo|\(voix d'archive|stock/i.test(m.c || '') && !(d && Array.isArray(d.castExcluded) && d.castExcluded.includes(castKey(m))); }
 function matchesSearch(d, q){
   const nq = normSearch(q.trim());
   if (!nq) return true;
   if (normSearch(d.title).includes(nq)) return true;
   if (nq.length < 3 || !Array.isArray(d.cast)) return false;
-  return d.cast.some(m => castEntryCounts(m) && (normSearch(m.c).includes(nq) || normSearch(m.a).includes(nq)));
+  return d.cast.some(m => castEntryCounts(m, d) && (normSearch(m.c).includes(nq) || normSearch(m.a).includes(nq)));
 }
 // Personnage(s) qui correspondent à la recherche (affiché en info-bulle sur la tuile)
 function castMatchLabel(d, q){
   const nq = normSearch((q||'').trim());
   if (nq.length < 3 || !Array.isArray(d.cast) || normSearch(d.title).includes(nq)) return '';
-  const m = d.cast.find(x => castEntryCounts(x) && (normSearch(x.c).includes(nq) || normSearch(x.a).includes(nq)));
+  const m = d.cast.find(x => castEntryCounts(x, d) && (normSearch(x.c).includes(nq) || normSearch(x.a).includes(nq)));
   return m ? (m.c ? m.c + (m.a ? ' ('+m.a+')' : '') : m.a) : '';
 }
 // ── Distribution TMDB : personnages + acteurs (40 premiers rôles) ──
@@ -2473,6 +2514,7 @@ async function openDetail(id, placementId){
   document.getElementById('detailAdminEdit').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminAssign').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminRefresh').style.display = (isAdmin && d.tmdbId) ? 'inline-block' : 'none';
+  document.getElementById('detailAdminCast').style.display = (isAdmin && Array.isArray(d.cast) && d.cast.length) ? 'inline-block' : 'none';
   document.getElementById('detailAdminVersion').style.display = (isAdmin && d.type !== 'Série') ? 'inline-block' : 'none';
   document.getElementById('detailAdminInherit').style.display = (isAdmin && d.variantOf && catalog.some(x => x.id === d.variantOf)) ? 'inline-block' : 'none';
   const summaryBtn = document.getElementById('detailSummaryBtn');
