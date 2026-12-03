@@ -1787,18 +1787,20 @@ window.addEventListener('pageshow', () => setTimeout(purgeAutofilledSearch, 100)
 
 // ── Recherche : titre, mais aussi personnages et acteurs de la distribution (champ d.cast) ──
 function normSearch(t){ return String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }
+// Rôles marqués archive / non crédité / photo : TMDB les liste comme "présents" alors que le personnage n'apparaît pas vraiment
+function castEntryCounts(m){ return !/archiv|footage|non cr[ée]dit|uncredited|\(photo|\(voix d'archive|stock/i.test(m.c || ''); }
 function matchesSearch(d, q){
   const nq = normSearch(q.trim());
   if (!nq) return true;
   if (normSearch(d.title).includes(nq)) return true;
   if (nq.length < 3 || !Array.isArray(d.cast)) return false;
-  return d.cast.some(m => normSearch(m.c).includes(nq) || normSearch(m.a).includes(nq));
+  return d.cast.some(m => castEntryCounts(m) && (normSearch(m.c).includes(nq) || normSearch(m.a).includes(nq)));
 }
 // Personnage(s) qui correspondent à la recherche (affiché en info-bulle sur la tuile)
 function castMatchLabel(d, q){
   const nq = normSearch((q||'').trim());
   if (nq.length < 3 || !Array.isArray(d.cast) || normSearch(d.title).includes(nq)) return '';
-  const m = d.cast.find(x => normSearch(x.c).includes(nq) || normSearch(x.a).includes(nq));
+  const m = d.cast.find(x => castEntryCounts(x) && (normSearch(x.c).includes(nq) || normSearch(x.a).includes(nq)));
   return m ? (m.c ? m.c + (m.a ? ' ('+m.a+')' : '') : m.a) : '';
 }
 // ── Distribution TMDB : personnages + acteurs (40 premiers rôles) ──
