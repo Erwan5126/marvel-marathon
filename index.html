@@ -69,6 +69,12 @@ button{font-family:inherit}
 .admin-btn.active{border-color:var(--gold);color:var(--gold)}
 
 .stats-bar{display:flex;justify-content:center;gap:1.75rem;margin:10px 0 0;flex-wrap:wrap}
+.view-banner{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;background:rgba(155,89,182,.18);border:1px solid rgba(155,89,182,.5);border-radius:8px;padding:6px 10px;margin:6px 12px;font-size:13px}
+.view-banner button{background:var(--bg3);color:var(--text);border:1px solid var(--border,#333);border-radius:6px;padding:3px 10px;cursor:pointer}
+.fr-row{display:flex;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--border,#2a2a2a);cursor:pointer}
+.fr-row:hover{background:var(--bg3)}
+.fr-name{flex:1;font-weight:600}
+.fr-stats{font-size:12px;color:var(--muted)}
 .rt-row{display:flex;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border,#2a2a2a)}
 .rt-info{flex:1;min-width:0;display:flex;flex-direction:column;font-size:13px}
 .rt-info span{font-size:11px;color:var(--muted)}
@@ -270,11 +276,13 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
         <button class="on" onclick="showPage('marathon')">📋 Marathon</button>
         <a class="admin-btn" href="timelines.html?v=20260823" style="text-decoration:none;display:inline-flex;align-items:center">🕸 Timelines</a>
       </div>
+      <button class="icon-btn" id="friendsBtn" title="Consulter le marathon d'un utilisateur (admin, lecture seule)" onclick="openFriends()" style="display:none">👥</button>
       <button class="icon-btn" id="themeBtn" title="Changer de thème" onclick="toggleTheme()">🌙</button>
       <button class="icon-btn" title="Réinitialiser mon marathon" onclick="resetMarathon()">↺</button>
       <button class="admin-btn" id="adminBtn" onclick="openLogin()">Visiteur</button>
     </div>
   </div>
+  <div class="view-banner" id="viewBanner" style="display:none"></div>
   <div class="stats-bar" id="marathonStats">
     <div class="stat"><div class="stat-val"><span id="statSeen">0</span>/<span id="statTotal">0</span></div><div class="stat-lbl">Programmes vus</div></div>
     <div class="stat"><div class="stat-val"><span id="statTimeSeen">0h</span>/<span id="statTimeTotal">0h</span></div><div class="stat-lbl">Temps de visionnage</div></div>
@@ -368,6 +376,16 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
     <div class="btn-row">
       <button class="btn btn-secondary" onclick="closeOverlay('addOverlay')">Fermer</button>
     </div>
+  </div>
+</div>
+
+<!-- Amis -->
+<div class="overlay" id="friendsOverlay">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-title">Utilisateurs</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">Touche un pseudo pour voir son marathon, son avancement et sa tier list (lecture seule).</p>
+    <div id="friendsList" style="max-height:55vh;overflow:auto"></div>
+    <div class="btn-row"><button class="btn btn-secondary" onclick="closeOverlay('friendsOverlay')">Fermer</button></div>
   </div>
 </div>
 
@@ -562,7 +580,10 @@ const STUDIOS = {}; // rempli dynamiquement depuis Firestore, voir listenStudios
 let studios = []; // [{id, name, color}]
 
 let catalog = [];      // depuis Firestore, collection 'catalog'
-let progress = {};     // depuis Firestore, collection 'progress/{uid}/items'
+let progress = {};     // données AFFICHÉES : les miennes, ou celles d'un ami en consultation
+let myProgress = {};   // mes propres données (Firestore, collection 'progress/{uid}/items')
+let viewingUid = null; // uid de l'ami consulté (lecture seule), sinon null
+let viewingName = '';
 let isAdmin = false;
 let currentView = 'mosaic';
 let currentDetailId = null;
@@ -592,6 +613,7 @@ auth.onAuthStateChanged(user => {
   } else {
     document.getElementById('adminBtn').textContent = 'Visiteur';
   }
+  document.getElementById('friendsBtn').style.display = isAdmin ? 'inline-flex' : 'none'; // consultation réservée à l'admin
   listenStudios();
   listenCatalog();
   listenProgress(user.uid);
@@ -1092,10 +1114,84 @@ function listenCatalog(){
   }, err => console.error('Erreur lecture catalogue', err));
 }
 
+// ═══════════════════════════════════════════════════════════════
+// AMIS — consulter le marathon / l'avancement / la tier list d'un autre utilisateur (lecture seule)
+// ═══════════════════════════════════════════════════════════════
+function flashReadOnly(){
+  const b = document.getElementById('viewBanner');
+  if (!b) return;
+  b.style.outline = '2px solid #e74c3c';
+  setTimeout(() => b.style.outline = '', 700);
+}
+function statsForProgress(map){
+  const saved = progress;
+  progress = map;
+  try {
+    const mine = catalog.filter(d => isIncluded(d.id) && countsInStats(d));
+    let seen = 0, minTotal = 0, minSeen = 0;
+    mine.forEach(d => {
+      if (tileProgress(d).isFullyWatched) seen++;
+      const m = programMinutes(d); minTotal += m.total; minSeen += m.seen;
+    });
+    return { seen, total: mine.length, minSeen, minTotal, pct: minTotal ? Math.round(minSeen/minTotal*100) : 0 };
+  } finally { progress = saved; }
+}
+async function openFriends(){
+  document.getElementById('friendsOverlay').classList.add('open');
+  const box = document.getElementById('friendsList');
+  box.innerHTML = '<div class="empty-msg" style="padding:16px">Chargement…</div>';
+  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  try {
+    const snap = await db.collection('progress').get();
+    const me = auth.currentUser && auth.currentUser.uid;
+    const users = snap.docs.filter(d => d.data().displayName && d.id !== me)
+      .map(d => ({ uid: d.id, name: d.data().displayName }))
+      .sort((a,b) => a.name.localeCompare(b.name));
+    if (!users.length){ box.innerHTML = '<div class="empty-msg" style="padding:16px">Aucun autre utilisateur pour l\'instant.</div>'; return; }
+    box.innerHTML = users.map(u => `<div class="fr-row" onclick="viewUser('${u.uid}', this.dataset.name)" data-name="${esc(u.name).replace(/"/g,'&quot;')}"><div class="fr-name">${esc(u.name)}</div><div class="fr-stats" id="frs-${u.uid}">…</div></div>`).join('');
+    users.forEach(async u => {
+      try {
+        const its = await db.collection('progress').doc(u.uid).collection('items').get();
+        const map = {}; its.docs.forEach(x => map[x.id] = x.data());
+        const st = statsForProgress(map);
+        const el = document.getElementById('frs-'+u.uid);
+        if (el) el.textContent = `${st.seen}/${st.total} · ${fmtHours(st.minSeen)} · ${st.pct}%`;
+      } catch(e){ const el = document.getElementById('frs-'+u.uid); if (el) el.textContent = 'inaccessible'; }
+    });
+  } catch(err){
+    box.innerHTML = '<div class="empty-msg" style="padding:16px">Impossible de charger la liste : ' + esc(err.message) + '<br>(les règles Firestore doivent autoriser l\'admin à lire les données des autres comptes)</div>';
+  }
+}
+async function viewUser(uid, name){
+  try {
+    const its = await db.collection('progress').doc(uid).collection('items').get();
+    const map = {}; its.docs.forEach(x => map[x.id] = x.data());
+    viewingUid = uid; viewingName = name || 'Ami';
+    progress = map;
+    const b = document.getElementById('viewBanner');
+    b.innerHTML = `👁 Tu consultes le marathon de <b></b> (lecture seule) <button onclick="exitView()">Revenir au mien</button>`;
+    b.querySelector('b').textContent = viewingName;
+    b.style.display = 'flex';
+    closeOverlay('friendsOverlay');
+    closeOverlay('detailOverlay');
+    render();
+  } catch(err){ alert('Impossible de charger ce marathon : ' + err.message); }
+}
+function exitView(){
+  viewingUid = null; viewingName = '';
+  progress = myProgress;
+  document.getElementById('viewBanner').style.display = 'none';
+  render();
+  refreshDetailIfOpen();
+}
+
 function listenProgress(uid){
   db.collection('progress').doc(uid).collection('items').onSnapshot(snap => {
-    progress = {};
-    snap.docs.forEach(d => progress[d.id] = d.data());
+    const mine = {};
+    snap.docs.forEach(d => mine[d.id] = d.data());
+    myProgress = mine;
+    if (viewingUid) return; // je consulte un ami : mes données sont mises de côté
+    progress = mine;
     render();
     refreshDetailIfOpen();
     maybeInitialScroll();
@@ -1103,6 +1199,10 @@ function listenProgress(uid){
 }
 
 function progressRef(catalogId){
+  if (viewingUid){ // consultation d'un ami : aucune écriture
+    flashReadOnly();
+    return { set: () => Promise.resolve(), update: () => Promise.resolve() };
+  }
   const uid = auth.currentUser.uid;
   return db.collection('progress').doc(uid).collection('items').doc(catalogId);
 }
@@ -1134,6 +1234,7 @@ function setProgramWatched(d, value){
 // ── Réinitialiser tout le marathon perso (garde la sélection et les notes) ──
 async function resetMarathon(){
   if (!auth.currentUser) return;
+  if (viewingUid) return flashReadOnly();
   if (!confirm('Remettre tous tes programmes en "non vu" pour repartir de zéro ?\n\nTa sélection de marathon et tes notes seront conservées.')) return;
   const uid = auth.currentUser.uid;
   try {
