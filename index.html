@@ -1133,6 +1133,12 @@ function listenCatalog(){
   db.collection('catalog').onSnapshot(snap => {
     catalog = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       .sort((a,b) => releaseDateSortKey(a).localeCompare(releaseDateSortKey(b)));
+    // Une version (variantOf) sans distribution propre reprend celle de l'original
+    const byId = {}; catalog.forEach(d => byId[d.id] = d);
+    catalog.forEach(d => {
+      const o = d.variantOf && byId[d.variantOf];
+      if (o && !(Array.isArray(d.cast) && d.cast.length) && Array.isArray(o.cast)){ d.cast = o.cast; if (!d.castExcluded && o.castExcluded) d.castExcluded = o.castExcluded; }
+    });
     buildFilters();
     render();
     maybeInitialScroll();
@@ -1757,7 +1763,7 @@ async function refreshProgramInfo(){
     } else {
       throw new Error('Type de programme non reconnu.');
     }
-    try { const cast = await fetchCastFor(d); if (cast && cast.length) update.cast = cast; } catch(e){}
+    if (!d.castManual){ try { const cast = await fetchCastFor(d); if (cast && cast.length) update.cast = cast; } catch(e){} }
     await db.collection('catalog').doc(d.id).update(update);
     lastEpisodesCache = null;
     openDetail(d.id, currentDetailPlacementId);
@@ -1811,19 +1817,62 @@ window.addEventListener('pageshow', () => setTimeout(purgeAutofilledSearch, 100)
 // ── Recherche : titre, mais aussi personnages et acteurs de la distribution (champ d.cast) ──
 function openCastEditor(){
   const d = catalog.find(x => x.id === currentDetailId);
-  if (!d || !Array.isArray(d.cast)) return;
+  if (!d) return;
+  if (!Array.isArray(d.cast)) d.cast = [];
+  castEditIdx = -1;
   renderCastEditor(d);
   document.getElementById('castOverlay').classList.add('open');
 }
+let castEditIdx = -1;
 function renderCastEditor(d){
-  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const ex = d.castExcluded || [];
-  document.getElementById('castEditorList').innerHTML = d.cast.map((m, i) => {
+  const rows = d.cast.map((m, i) => {
+    if (i === castEditIdx){
+      return `<div class="fr-row" style="cursor:default;flex-wrap:wrap">
+        <input type="text" id="ceC" value="${esc(m.c)}" placeholder="Personnage" style="flex:1;min-width:120px">
+        <input type="text" id="ceA" value="${esc(m.a)}" placeholder="Acteur" style="flex:1;min-width:120px">
+        <button class="btn btn-primary" style="padding:3px 10px" onclick="saveCastEdit(${i})">OK</button>
+        <button class="btn btn-secondary" style="padding:3px 10px" onclick="castEditIdx=-1;renderCastEditor(catalog.find(x=>x.id===currentDetailId))">Annuler</button></div>`;
+    }
     const off = ex.includes(castKey(m));
     return `<div class="fr-row" style="cursor:default${off ? ';opacity:.5;text-decoration:line-through' : ''}">
       <div class="fr-name">${esc(m.c || '—')} <span class="fr-stats">${esc(m.a)}</span></div>
+      <button class="btn btn-secondary" style="padding:3px 10px" onclick="castEditIdx=${i};renderCastEditor(catalog.find(x=>x.id===currentDetailId))">Modifier</button>
       <button class="btn btn-secondary" style="padding:3px 10px" onclick="toggleCastExcluded(${i})">${off ? 'Rétablir' : 'Retirer'}</button></div>`;
   }).join('');
+  document.getElementById('castEditorList').innerHTML = rows + `
+    <div class="fr-row" style="cursor:default;flex-wrap:wrap;border-bottom:none">
+      <input type="text" id="caNewC" placeholder="+ Personnage" style="flex:1;min-width:120px">
+      <input type="text" id="caNewA" placeholder="Acteur (facultatif)" style="flex:1;min-width:120px">
+      <button class="btn btn-primary" style="padding:3px 10px" onclick="addCastRole()">Ajouter</button></div>`;
+}
+// Modifier / ajouter un rôle : la distribution du programme devient "manuelle" (Rafraîchir infos ne la remplace plus)
+function saveCast(d, cast, excluded){
+  d.cast = cast; d.castManual = true;
+  if (excluded) d.castExcluded = excluded;
+  const upd = { cast, castManual: true };
+  if (excluded) upd.castExcluded = excluded.length ? excluded : firebase.firestore.FieldValue.delete();
+  castEditIdx = -1;
+  renderCastEditor(d);
+  return db.collection('catalog').doc(d.id).update(upd).then(() => render()).catch(err => alert('Erreur : ' + err.message));
+}
+function saveCastEdit(i){
+  const d = catalog.find(x => x.id === currentDetailId);
+  if (!d || !d.cast[i]) return;
+  const old = castKey(d.cast[i]);
+  const c = document.getElementById('ceC').value.trim(), a = document.getElementById('ceA').value.trim();
+  if (!c && !a) return;
+  const cast = d.cast.slice(); cast[i] = { c, a };
+  const ex = (d.castExcluded || []).filter(k => k !== old);
+  saveCast(d, cast, ex);
+}
+function addCastRole(){
+  const d = catalog.find(x => x.id === currentDetailId);
+  if (!d) return;
+  const c = document.getElementById('caNewC').value.trim(), a = document.getElementById('caNewA').value.trim();
+  if (!c) return alert('Entre au moins le nom du personnage.');
+  saveCast(d, [{ c, a }, ...(d.cast || [])], null);
 }
 function toggleCastExcluded(i){
   const d = catalog.find(x => x.id === currentDetailId);
@@ -2576,7 +2625,7 @@ async function openDetail(id, placementId){
   document.getElementById('detailAdminEdit').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminAssign').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminRefresh').style.display = (isAdmin && d.tmdbId) ? 'inline-block' : 'none';
-  document.getElementById('detailAdminCast').style.display = (isAdmin && Array.isArray(d.cast) && d.cast.length) ? 'inline-block' : 'none';
+  document.getElementById('detailAdminCast').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminVersion').style.display = (isAdmin && d.type !== 'Série') ? 'inline-block' : 'none';
   document.getElementById('detailAdminInherit').style.display = (isAdmin && d.variantOf && catalog.some(x => x.id === d.variantOf)) ? 'inline-block' : 'none';
   const summaryBtn = document.getElementById('detailSummaryBtn');
