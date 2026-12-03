@@ -98,6 +98,7 @@ button{font-family:inherit}
 .sg-head{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:6px 12px 2px}
 .sg-item{display:flex;justify-content:space-between;gap:8px;padding:7px 12px;font-size:13px;cursor:pointer}
 .sg-item:hover{background:var(--bg3)}
+.sg-on{color:var(--red);font-weight:600}
 .sg-item span{color:var(--muted);font-size:11px;white-space:nowrap}
 .view-icons{display:flex;gap:4px;flex-shrink:0}
 .icon-toggle{width:32px;height:32px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;flex-shrink:0}
@@ -303,8 +304,8 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
 <div class="controls" id="marathonControls">
   <div class="controls-row">
     <div class="search-box">
-      <input type="search" class="search" id="searchInput" name="mm-filter-titres" placeholder="Rechercher un titre, un personnage, un acteur…" autocomplete="off" data-lpignore="true" data-1p-ignore readonly onfocus="this.removeAttribute('readonly');showSuggestions()" onblur="setTimeout(hideSuggestions,150)" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="onSearchInput()" style="width:100%">
-      <span class="search-tag" id="searchTag" style="display:none" onmousedown="event.preventDefault();clearSearch()"></span>
+      <input type="search" class="search" id="searchInput" name="mm-filter-titres" placeholder="Rechercher…" autocomplete="off" data-lpignore="true" data-1p-ignore readonly onfocus="this.removeAttribute('readonly');showSuggestions()" onblur="setTimeout(hideSuggestions,150)" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="onSearchInput()" style="width:100%">
+      <span class="search-tag" id="searchTag" onmousedown="event.preventDefault();toggleSuggestions()">🎬 Titre ▾</span>
       <div class="search-suggest" id="searchSuggest" style="display:none"></div>
     </div>
     <div class="view-icons">
@@ -1858,8 +1859,9 @@ function matchesSearch(d, q){
 // Personnage(s) qui correspondent à la recherche (affiché en info-bulle sur la tuile)
 function castMatchLabel(d, q){
   const nq = normSearch((q||'').trim());
-  if (nq.length < 3 || !Array.isArray(d.cast) || normSearch(d.title).includes(nq)) return '';
-  const m = d.cast.find(x => castEntryCounts(x, d) && (castWordMatch(x.c, nq) || castWordMatch(x.a, nq)));
+  if (searchMode === 'title' || !nq || !Array.isArray(d.cast)) return '';
+  const key = searchMode === 'char' ? 'c' : 'a';
+  const m = d.cast.find(x => castEntryCounts(x, d) && castWordMatch(x[key], nq));
   return m ? (m.c ? m.c + (m.a ? ' ('+m.a+')' : '') : m.a) : '';
 }
 // ── Distribution TMDB : personnages + acteurs (40 premiers rôles) ──
@@ -1893,64 +1895,45 @@ async function backfillCast(btn){
   alert(`${ok}/${todo.length} programme(s) mis à jour.`);
 }
 
-// ── Barre de recherche avec suggestions : Titre / Personnage / Acteur ──
-let searchFilter = null; // null = recherche libre ; sinon { mode:'title'|'char'|'actor', value }
-const SEARCH_MODE_LABEL = { title:'🎬 Titre', char:'🎭 Personnage', actor:'👤 Acteur' };
+// ── Barre de recherche à 3 modes : Titre / Personnage / Acteur ──
+let searchMode = 'title'; // 'title' | 'char' | 'actor'
+const SEARCH_MODES = { title:'🎬 Titre', char:'🎭 Personnage', actor:'👤 Acteur' };
+function searchMatchMode(d, nq, mode){
+  if (mode === 'title') return normSearch(d.title).includes(nq);
+  if (!Array.isArray(d.cast)) return false;
+  const key = mode === 'char' ? 'c' : 'a';
+  return d.cast.some(m => castEntryCounts(m, d) && castWordMatch(m[key], nq));
+}
 function searchMatch(d, q){
-  if (searchFilter){
-    const v = normSearch(searchFilter.value);
-    if (searchFilter.mode === 'title') return normSearch(d.title).includes(v);
-    if (!Array.isArray(d.cast)) return false;
-    const key = searchFilter.mode === 'char' ? 'c' : 'a';
-    return d.cast.some(m => castEntryCounts(m, d) && normSearch(m[key]) === v);
-  }
-  return !q || matchesSearch(d, q);
+  const nq = normSearch((q||'').trim());
+  return !nq || searchMatchMode(d, nq, searchMode);
 }
-function onSearchInput(){
-  searchFilter = null;
-  document.getElementById('searchTag').style.display = 'none';
-  render();
-  showSuggestions();
-}
-function clearSearch(){
-  searchFilter = null;
-  document.getElementById('searchInput').value = '';
-  document.getElementById('searchTag').style.display = 'none';
-  hideSuggestions();
-  render();
-}
-function hideSuggestions(){ const b = document.getElementById('searchSuggest'); if (b) b.style.display = 'none'; }
-function showSuggestions(){
-  const box = document.getElementById('searchSuggest');
-  const q = document.getElementById('searchInput').value.trim();
-  const nq = normSearch(q);
-  if (searchFilter || nq.length < 2){ box.style.display = 'none'; return; }
-  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-  const nTitle = catalog.filter(d => normSearch(d.title).includes(nq)).length;
-  const chars = {}, actors = {};
-  catalog.forEach(d => (d.cast||[]).forEach(m => {
-    if (!castEntryCounts(m, d)) return;
-    if (nq.length >= 3 && m.c && castWordMatch(m.c, nq)) (chars[m.c] = chars[m.c] || new Set()).add(d.id);
-    if (nq.length >= 3 && m.a && castWordMatch(m.a, nq)) (actors[m.a] = actors[m.a] || new Set()).add(d.id);
-  }));
-  const top = o => Object.entries(o).sort((a,b) => b[1].size - a[1].size).slice(0, 5);
-  const item = (mode, value, n) => `<div class="sg-item" onmousedown="event.preventDefault();pickSuggestion('${mode}', this.dataset.v)" data-v="${esc(value)}">${esc(value)}<span>${n} programme${n>1?'s':''}</span></div>`;
-  let html = '';
-  if (nTitle) html += '<div class="sg-head">🎬 Titre</div>' + item('title', q, nTitle);
-  const c = top(chars), a = top(actors);
-  if (c.length) html += '<div class="sg-head">🎭 Personnage</div>' + c.map(([v, set]) => item('char', v, set.size)).join('');
-  if (a.length) html += '<div class="sg-head">👤 Acteur</div>' + a.map(([v, set]) => item('actor', v, set.size)).join('');
-  box.innerHTML = html;
-  box.style.display = html ? 'block' : 'none';
-}
-function pickSuggestion(mode, value){
-  searchFilter = { mode, value };
-  document.getElementById('searchInput').value = value;
+function syncSearchTag(){
   const tag = document.getElementById('searchTag');
-  tag.textContent = SEARCH_MODE_LABEL[mode] + ' ✕';
+  tag.textContent = SEARCH_MODES[searchMode] + ' ▾';
   tag.style.display = 'inline-block';
+  document.getElementById('searchInput').style.paddingRight = '120px';
+}
+function onSearchInput(){ render(); showSuggestions(); }
+function clearSearch(){}
+function hideSuggestions(){ const b = document.getElementById('searchSuggest'); if (b) b.style.display = 'none'; }
+function toggleSuggestions(){
+  const b = document.getElementById('searchSuggest');
+  if (b.style.display === 'block') hideSuggestions(); else showSuggestions(true);
+}
+function showSuggestions(force){
+  const box = document.getElementById('searchSuggest');
+  const nq = normSearch(document.getElementById('searchInput').value.trim());
+  box.innerHTML = Object.keys(SEARCH_MODES).map(m => {
+    const n = nq ? catalog.filter(d => searchMatchMode(d, nq, m)).length : null;
+    return `<div class="sg-item${m === searchMode ? ' sg-on' : ''}" onmousedown="event.preventDefault();setSearchMode('${m}')">${SEARCH_MODES[m]}<span>${n === null ? '' : n + ' programme' + (n > 1 ? 's' : '')}${m === searchMode ? ' ✓' : ''}</span></div>`;
+  }).join('');
+  box.style.display = 'block';
+}
+function setSearchMode(m){
+  searchMode = m;
+  syncSearchTag();
   hideSuggestions();
-  document.getElementById('searchInput').blur();
   render();
 }
 
