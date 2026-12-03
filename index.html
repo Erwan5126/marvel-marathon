@@ -356,12 +356,13 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
 </div>
 
 <!-- Recherche TMDB pour ajout -->
-<div class="overlay" id="addOverlay">
+<div class="overlay" id="addOverlay" style="z-index:110">
   <div class="modal">
     <div class="modal-title" id="addModalTitle">Ajouter un programme</div>
     <div id="addStep1">
       <div class="field"><label>Recherche TMDB</label><input type="text" id="tmdbSearchInput" placeholder="Titre du film ou de la série..." oninput="searchTMDB(this.value)"></div>
       <div id="tmdbResults"></div>
+      <button class="btn btn-secondary" style="margin-top:12px" onclick="openManualAdd()">Absent de TMDB ? Ajouter à la main</button>
     </div>
     <div id="addStep2" style="display:none"></div>
     <div class="btn-row">
@@ -396,6 +397,10 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
     </div>
     <div class="field"><label id="editDurationLabel">Durée (minutes)</label>
       <input type="number" min="0" id="editDuration" placeholder="ex. 120">
+    </div>
+    <div class="field"><label>Affiche — URL d'une image</label>
+      <input type="text" id="editPoster" placeholder="https://…">
+      <select id="editPosterFrom" onchange="if(this.value){document.getElementById('editPoster').value=this.value}" style="margin-top:6px"></select>
     </div>
     <div class="field"><label>Résumé &amp; importance dans le récit global</label>
       <textarea id="editStorySummary" rows="8" placeholder="Ce qui se passe dans ce programme, pourquoi il compte dans l'histoire globale, ce qu'il faut en retenir pour la suite…"></textarea>
@@ -459,6 +464,7 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
         <button class="btn btn-secondary" id="detailSummaryBtn" style="display:none" onclick="openSummary()">📖 Résumé</button>
         <button class="btn btn-secondary" id="detailAdminEdit" style="display:none" onclick="openEdit()">Modifier</button>
         <button class="btn btn-secondary" id="detailAdminRefresh" style="display:none" onclick="refreshProgramInfo()">↻ Rafraîchir infos</button>
+        <button class="btn btn-secondary" id="detailAdminVersion" style="display:none" onclick="openAddVersion()">➕ Ajouter une version</button>
         <button class="btn btn-secondary" id="detailAdminAssign" style="display:none" onclick="openAssignFromDetail()">Univers</button>
         <button class="btn btn-secondary" id="detailAdminDelete" style="display:none" onclick="deleteCurrentItem()">Supprimer</button>
       </div>
@@ -1215,6 +1221,87 @@ function backToSearch(){
   document.getElementById('addModalTitle').textContent = 'Ajouter un programme';
 }
 
+// ── Ajouter une version d'un programme existant (version longue, ressortie type Endgame Encore) :
+// reprend affiche / résumé / studio de la fiche ; on ne change que titre, date et durée.
+// L'entrée est indépendante de TMDB (donc "Rafraîchir infos" ne touche pas à son titre)
+// et se place ensuite dans Timelines comme n'importe quel programme. ──
+let versionBaseId = null;
+function openAddVersion(){
+  const d = catalog.find(x => x.id === currentDetailId);
+  if (!d) return;
+  versionBaseId = d.id;
+  document.getElementById('addModalTitle').textContent = 'Ajouter une version';
+  document.getElementById('addStep1').style.display = 'none';
+  const box = document.getElementById('addStep2');
+  box.style.display = 'block';
+  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+  box.innerHTML = `
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">Version de : <b>${esc(d.title)}</b> (affiche, résumé et studio repris)</p>
+    <div class="field"><label>Titre de la version</label><input type="text" id="verTitle" value="${esc(d.title)} — Version longue"></div>
+    <div class="field"><label>Date de sortie</label><input type="date" id="verDate"></div>
+    <div class="field"><label>Durée (minutes)</label><input type="number" min="1" id="verDuration" value="${d.duration||''}"></div>
+    <div class="btn-row">
+      <button class="btn btn-secondary" onclick="closeOverlay('addOverlay');backToSearch()">Annuler</button>
+      <button class="btn btn-primary" onclick="confirmAddVersion()">Ajouter</button>
+    </div>`;
+  document.getElementById('addOverlay').classList.add('open');
+}
+function confirmAddVersion(){
+  const d = catalog.find(x => x.id === versionBaseId);
+  if (!d) return;
+  const title = document.getElementById('verTitle').value.trim();
+  if (!title) return alert('Entre un titre.');
+  const date = document.getElementById('verDate').value;
+  const duration = Number(document.getElementById('verDuration').value) || d.duration || 0;
+  db.collection('catalog').add({
+    title, overview: d.overview || '', type: d.type, studio: d.studio,
+    year: date ? date.slice(0,4) : (d.year || ''), releaseDate: date || '',
+    duration, durationManual: true, episodes: null, poster: d.poster || '',
+    variantOf: d.id, manual: true, addedAt: new Date().toISOString()
+  }).then(() => { closeOverlay('addOverlay'); backToSearch(); })
+    .catch(err => alert('Erreur ajout (vérifie que tu es bien connecté en admin) : ' + err.message));
+}
+
+// ── Ajout manuel (version longue, réédition, programme pas encore sur TMDB…) ──
+function openManualAdd(){
+  const posterOpts = catalog.filter(d => d.poster).map(d => `<option value="${d.id}">${String(d.title).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</option>`).join('');
+  document.getElementById('addModalTitle').textContent = 'Ajout manuel';
+  document.getElementById('addStep1').style.display = 'none';
+  const box = document.getElementById('addStep2');
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div class="field"><label>Titre</label><input type="text" id="manTitle" placeholder="ex. Spider-Man : [Brand New] Brand New Day"></div>
+    <div class="field"><label>Date de sortie</label><input type="date" id="manDate"></div>
+    <div class="field"><label>Durée (minutes)</label><input type="number" min="1" id="manDuration" placeholder="ex. 152"></div>
+    <div class="field"><label>Studio</label><select id="addStudioSelect">${studioSelectOptions()}</select></div>
+    <div class="field"><label>Affiche : reprendre celle d'un programme existant</label>
+      <select id="manPosterFrom"><option value="">— aucune —</option>${posterOpts}</select></div>
+    <div class="field"><label>…ou URL d'une image (facultatif)</label><input type="text" id="manPosterUrl" placeholder="https://…"></div>
+    <div class="field"><label>Résumé (facultatif)</label><textarea id="manOverview" rows="3"></textarea></div>
+    <div class="btn-row">
+      <button class="btn btn-secondary" onclick="backToSearch()">Retour</button>
+      <button class="btn btn-primary" onclick="confirmManualAdd()">Ajouter</button>
+    </div>`;
+}
+function confirmManualAdd(){
+  const title = document.getElementById('manTitle').value.trim();
+  if (!title) return alert('Entre un titre.');
+  const date = document.getElementById('manDate').value;
+  const from = document.getElementById('manPosterFrom').value;
+  const poster = document.getElementById('manPosterUrl').value.trim() || ((catalog.find(d => d.id === from) || {}).poster || '');
+  const duration = Number(document.getElementById('manDuration').value) || 0;
+  db.collection('catalog').add({
+    title,
+    overview: document.getElementById('manOverview').value.trim(),
+    type: 'Film', studio: document.getElementById('addStudioSelect').value,
+    year: date ? date.slice(0,4) : '', releaseDate: date || '',
+    duration, durationManual: !!duration,
+    episodes: null, poster, manual: true,
+    addedAt: new Date().toISOString()
+  }).then(() => closeOverlay('addOverlay'))
+    .catch(err => alert('Erreur ajout (vérifie que tu es bien connecté en admin) : ' + err.message));
+}
+
 function confirmAddMovie(r, detail){
   const studio = document.getElementById('addStudioSelect').value;
   const entry = {
@@ -1365,6 +1452,9 @@ function openEdit(){
   document.getElementById('editType').value = d.type;
   document.getElementById('editStorySummary').value = d.storySummary || '';
   document.getElementById('editDuration').value = d.duration || '';
+  document.getElementById('editPoster').value = d.poster || '';
+  document.getElementById('editPosterFrom').innerHTML = '<option value="">…ou reprendre l\'affiche d\'un programme</option>' + catalog.filter(x => x.poster && x.id !== d.id)
+    .map(x => `<option value="${x.poster}">${String(x.title).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</option>`).join('');
   document.getElementById('editDurationLabel').textContent = d.type === 'Série' ? 'Durée par épisode (minutes) — utilisée quand TMDB n\'en donne pas' : 'Durée du programme (minutes)';
   document.getElementById('editOverlay').classList.add('open');
 }
@@ -1374,6 +1464,8 @@ function saveEdit(){
   const cur = catalog.find(x => x.id === editingId) || {};
   const dur = Number(document.getElementById('editDuration').value) || 0;
   const durUpd = (dur && dur !== (cur.duration||0)) ? { duration: dur, durationManual: true } : {};
+  const newPoster = document.getElementById('editPoster').value.trim();
+  if (newPoster !== (cur.poster||'')) durUpd.poster = newPoster;
   db.collection('catalog').doc(editingId).update({
     ...durUpd,
     studio: document.getElementById('editStudio').value,
@@ -2182,6 +2274,7 @@ async function openDetail(id, placementId){
   document.getElementById('detailAdminEdit').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminAssign').style.display = isAdmin ? 'inline-block' : 'none';
   document.getElementById('detailAdminRefresh').style.display = (isAdmin && d.tmdbId) ? 'inline-block' : 'none';
+  document.getElementById('detailAdminVersion').style.display = (isAdmin && d.type !== 'Série') ? 'inline-block' : 'none';
   const summaryBtn = document.getElementById('detailSummaryBtn');
   summaryBtn.style.display = (isAdmin || d.storySummary) ? 'inline-block' : 'none';
   summaryBtn.textContent = d.storySummary ? '📖 Résumé' : '📖 Ajouter un résumé';
