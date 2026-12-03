@@ -92,6 +92,13 @@ button{font-family:inherit}
 .controls-row + .controls-row{margin-top:8px}
 .search{flex:1;min-width:120px;padding:6px 12px;background:var(--bg3);border:1px solid var(--border);border-radius:20px;color:var(--text);font-size:13px;outline:none}
 .search:focus{border-color:var(--red)}
+.search-box{position:relative;flex:1;min-width:120px;display:flex}
+.search-tag{position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:11px;background:var(--red);color:#fff;border-radius:10px;padding:2px 8px;cursor:pointer}
+.search-suggest{position:absolute;top:100%;left:0;right:0;z-index:60;margin-top:4px;background:var(--bg2,#1a1a1a);border:1px solid var(--border,#333);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
+.sg-head{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:6px 12px 2px}
+.sg-item{display:flex;justify-content:space-between;gap:8px;padding:7px 12px;font-size:13px;cursor:pointer}
+.sg-item:hover{background:var(--bg3)}
+.sg-item span{color:var(--muted);font-size:11px;white-space:nowrap}
 .view-icons{display:flex;gap:4px;flex-shrink:0}
 .icon-toggle{width:32px;height:32px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;flex-shrink:0}
 .icon-toggle.on{border-color:var(--gold);color:var(--gold);background:rgba(201,151,58,.12)}
@@ -295,7 +302,11 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
 
 <div class="controls" id="marathonControls">
   <div class="controls-row">
-    <input type="search" class="search" id="searchInput" name="mm-filter-titres" placeholder="Rechercher..." autocomplete="off" data-lpignore="true" data-1p-ignore readonly onfocus="this.removeAttribute('readonly')" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="render()">
+    <div class="search-box">
+      <input type="search" class="search" id="searchInput" name="mm-filter-titres" placeholder="Rechercher un titre, un personnage, un acteur…" autocomplete="off" data-lpignore="true" data-1p-ignore readonly onfocus="this.removeAttribute('readonly');showSuggestions()" onblur="setTimeout(hideSuggestions,150)" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="onSearchInput()" style="width:100%">
+      <span class="search-tag" id="searchTag" style="display:none" onmousedown="event.preventDefault();clearSearch()"></span>
+      <div class="search-suggest" id="searchSuggest" style="display:none"></div>
+    </div>
     <div class="view-icons">
       <button class="icon-toggle on" title="Vue mosaïque" onclick="setView('mosaic',this)">▦</button>
       <button class="icon-toggle" title="Tier List" onclick="setView('tier',this)">🏆</button>
@@ -1826,6 +1837,13 @@ function toggleCastExcluded(i){
     .then(() => render())
     .catch(err => alert('Erreur : ' + err.message));
 }
+// Dans la distribution on cherche des MOTS ENTIERS ("thor" ne doit pas trouver l'actrice "Thorne")
+function castWordMatch(text, nq){
+  const t = normSearch(text);
+  if (!t) return false;
+  const esc = nq.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[^a-z0-9])' + esc + '([^a-z0-9]|$)').test(t);
+}
 function normSearch(t){ return String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }
 // Rôles marqués archive / non crédité / photo : TMDB les liste comme "présents" alors que le personnage n'apparaît pas vraiment
 function castKey(m){ return (m.c||'') + '|' + (m.a||''); }
@@ -1835,13 +1853,13 @@ function matchesSearch(d, q){
   if (!nq) return true;
   if (normSearch(d.title).includes(nq)) return true;
   if (nq.length < 3 || !Array.isArray(d.cast)) return false;
-  return d.cast.some(m => castEntryCounts(m, d) && (normSearch(m.c).includes(nq) || normSearch(m.a).includes(nq)));
+  return d.cast.some(m => castEntryCounts(m, d) && (castWordMatch(m.c, nq) || castWordMatch(m.a, nq)));
 }
 // Personnage(s) qui correspondent à la recherche (affiché en info-bulle sur la tuile)
 function castMatchLabel(d, q){
   const nq = normSearch((q||'').trim());
   if (nq.length < 3 || !Array.isArray(d.cast) || normSearch(d.title).includes(nq)) return '';
-  const m = d.cast.find(x => castEntryCounts(x, d) && (normSearch(x.c).includes(nq) || normSearch(x.a).includes(nq)));
+  const m = d.cast.find(x => castEntryCounts(x, d) && (castWordMatch(x.c, nq) || castWordMatch(x.a, nq)));
   return m ? (m.c ? m.c + (m.a ? ' ('+m.a+')' : '') : m.a) : '';
 }
 // ── Distribution TMDB : personnages + acteurs (40 premiers rôles) ──
@@ -1875,13 +1893,74 @@ async function backfillCast(btn){
   alert(`${ok}/${todo.length} programme(s) mis à jour.`);
 }
 
+// ── Barre de recherche avec suggestions : Titre / Personnage / Acteur ──
+let searchFilter = null; // null = recherche libre ; sinon { mode:'title'|'char'|'actor', value }
+const SEARCH_MODE_LABEL = { title:'🎬 Titre', char:'🎭 Personnage', actor:'👤 Acteur' };
+function searchMatch(d, q){
+  if (searchFilter){
+    const v = normSearch(searchFilter.value);
+    if (searchFilter.mode === 'title') return normSearch(d.title).includes(v);
+    if (!Array.isArray(d.cast)) return false;
+    const key = searchFilter.mode === 'char' ? 'c' : 'a';
+    return d.cast.some(m => castEntryCounts(m, d) && normSearch(m[key]) === v);
+  }
+  return !q || matchesSearch(d, q);
+}
+function onSearchInput(){
+  searchFilter = null;
+  document.getElementById('searchTag').style.display = 'none';
+  render();
+  showSuggestions();
+}
+function clearSearch(){
+  searchFilter = null;
+  document.getElementById('searchInput').value = '';
+  document.getElementById('searchTag').style.display = 'none';
+  hideSuggestions();
+  render();
+}
+function hideSuggestions(){ const b = document.getElementById('searchSuggest'); if (b) b.style.display = 'none'; }
+function showSuggestions(){
+  const box = document.getElementById('searchSuggest');
+  const q = document.getElementById('searchInput').value.trim();
+  const nq = normSearch(q);
+  if (searchFilter || nq.length < 2){ box.style.display = 'none'; return; }
+  const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const nTitle = catalog.filter(d => normSearch(d.title).includes(nq)).length;
+  const chars = {}, actors = {};
+  catalog.forEach(d => (d.cast||[]).forEach(m => {
+    if (!castEntryCounts(m, d)) return;
+    if (nq.length >= 3 && m.c && castWordMatch(m.c, nq)) (chars[m.c] = chars[m.c] || new Set()).add(d.id);
+    if (nq.length >= 3 && m.a && castWordMatch(m.a, nq)) (actors[m.a] = actors[m.a] || new Set()).add(d.id);
+  }));
+  const top = o => Object.entries(o).sort((a,b) => b[1].size - a[1].size).slice(0, 5);
+  const item = (mode, value, n) => `<div class="sg-item" onmousedown="event.preventDefault();pickSuggestion('${mode}', this.dataset.v)" data-v="${esc(value)}">${esc(value)}<span>${n} programme${n>1?'s':''}</span></div>`;
+  let html = '';
+  if (nTitle) html += '<div class="sg-head">🎬 Titre</div>' + item('title', q, nTitle);
+  const c = top(chars), a = top(actors);
+  if (c.length) html += '<div class="sg-head">🎭 Personnage</div>' + c.map(([v, set]) => item('char', v, set.size)).join('');
+  if (a.length) html += '<div class="sg-head">👤 Acteur</div>' + a.map(([v, set]) => item('actor', v, set.size)).join('');
+  box.innerHTML = html;
+  box.style.display = html ? 'block' : 'none';
+}
+function pickSuggestion(mode, value){
+  searchFilter = { mode, value };
+  document.getElementById('searchInput').value = value;
+  const tag = document.getElementById('searchTag');
+  tag.textContent = SEARCH_MODE_LABEL[mode] + ' ✕';
+  tag.style.display = 'inline-block';
+  hideSuggestions();
+  document.getElementById('searchInput').blur();
+  render();
+}
+
 function filteredData(){
   const q = document.getElementById('searchInput').value.toLowerCase();
   return catalog.filter(d => {
     if (activeType && d.type !== activeType) return false;
     if (activeWatched !== null && !!progress[d.id]?.watched !== activeWatched) return false;
     if (activeOwned !== null && !!progress[d.id]?.owned !== activeOwned) return false;
-    if (q && !matchesSearch(d, q)) return false;
+    if (!searchMatch(d, q)) return false;
     if (currentScope === 'mine' && !isIncluded(d.id)) return false;
     return true;
   });
