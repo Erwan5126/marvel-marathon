@@ -158,6 +158,9 @@ button{font-family:inherit}
 .mosaic-item.watched{border-color:#2ecc71}
 .mosaic-item img{width:100%;height:100%;object-fit:cover;display:block}
 .mosaic-item-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:6px;text-align:center;font-size:9px;color:#ddd;background:var(--bg2)}
+.mosaic-prio{position:absolute;bottom:4px;right:4px;font-size:13px;line-height:1;background:rgba(0,0,0,.65);border-radius:8px;padding:2px 3px}
+.prio-mini{background:none;border:1px solid var(--border,#333);border-radius:6px;padding:1px 5px;font-size:12px;cursor:pointer;opacity:.45}
+.prio-mini.on{opacity:1;background:var(--bg3);border-color:var(--red)}
 .mosaic-check{position:absolute;top:4px;right:4px;width:14px;height:14px;border-radius:50%;background:#2ecc71;color:#fff;font-size:7px;display:flex;align-items:center;justify-content:center}
 .mlink-badge{margin-top:6px;font-size:11px;padding:6px 10px;border-radius:8px;background:var(--bg3);color:var(--gold);display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500}
 .mosaic-branch-badge{position:absolute;top:4px;left:4px;max-width:calc(100% - 26px);background:rgba(155,89,182,.92);color:#fff;font-size:8px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;padding:2px 5px;border-radius:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -504,6 +507,8 @@ svg.links-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visibl
         <button class="btn btn-primary" id="detailWatchBtn" onclick="toggleWatched()"></button>
         <button class="btn btn-secondary" id="detailOwnedBtn" onclick="toggleOwned()"></button>
         <button class="btn btn-secondary" id="detailIncludeBtn" onclick="toggleIncludedDetail()" style="display:none"></button>
+        <button class="btn btn-secondary" id="detailPrioEss" onclick="setPriorityFor(currentDetailId,'essential')">⭐ À voir absolument</button>
+        <button class="btn btn-secondary" id="detailPrioSum" onclick="setPriorityFor(currentDetailId,'summary')">📖 Un résumé suffit</button>
         <button class="btn btn-secondary" id="detailSummaryBtn" style="display:none" onclick="openSummary()">📖 Résumé</button>
         <button class="btn btn-secondary" id="detailAdminEdit" style="display:none" onclick="openEdit()">Modifier</button>
         <button class="btn btn-secondary" id="detailAdminRefresh" style="display:none" onclick="refreshProgramInfo()">↻ Rafraîchir infos</button>
@@ -1210,22 +1215,25 @@ function unhideAllFriends(){
     .then(openFriends)
     .catch(err => alert('Erreur : ' + err.message));
 }
-async function viewUser(uid, name){
-  try {
-    const its = await db.collection('progress').doc(uid).collection('items').get();
-    const map = {}; its.docs.forEach(x => map[x.id] = x.data());
-    viewingUid = uid; viewingName = name || 'Ami';
+let viewUnsub = null;
+function viewUser(uid, name){
+  if (viewUnsub){ viewUnsub(); viewUnsub = null; }
+  viewingUid = uid; viewingName = name || 'Ami';
+  const b = document.getElementById('viewBanner');
+  b.innerHTML = `👁 Marathon de <b></b> · tu peux modifier sa <u>sélection</u> et ses <u>⭐ / 📖</u> (le reste est en lecture seule) <button onclick="exitView()">Revenir au mien</button>`;
+  b.querySelector('b').textContent = viewingName;
+  b.style.display = 'flex';
+  closeOverlay('friendsOverlay');
+  closeOverlay('detailOverlay');
+  viewUnsub = db.collection('progress').doc(uid).collection('items').onSnapshot(snap => {
+    const map = {}; snap.docs.forEach(x => map[x.id] = x.data());
     progress = map;
-    const b = document.getElementById('viewBanner');
-    b.innerHTML = `👁 Tu consultes le marathon de <b></b> (lecture seule) <button onclick="exitView()">Revenir au mien</button>`;
-    b.querySelector('b').textContent = viewingName;
-    b.style.display = 'flex';
-    closeOverlay('friendsOverlay');
-    closeOverlay('detailOverlay');
     render();
-  } catch(err){ alert('Impossible de charger ce marathon : ' + err.message); }
+    refreshDetailIfOpen();
+  }, err => { alert('Impossible de charger ce marathon : ' + err.message); exitView(); });
 }
 function exitView(){
+  if (viewUnsub){ viewUnsub(); viewUnsub = null; }
   viewingUid = null; viewingName = '';
   progress = myProgress;
   document.getElementById('viewBanner').style.display = 'none';
@@ -1246,13 +1254,27 @@ function listenProgress(uid){
   });
 }
 
+const ADMIN_EDITABLE_KEYS = ['included', 'priority']; // seuls champs que l'admin peut modifier chez un autre compte
 function progressRef(catalogId){
-  if (viewingUid){ // consultation d'un ami : aucune écriture
-    flashReadOnly();
-    return { set: () => Promise.resolve(), update: () => Promise.resolve() };
+  if (viewingUid){ // consultation d'un ami : seulement sélection + importance
+    const ref = db.collection('progress').doc(viewingUid).collection('items').doc(catalogId);
+    const guard = data => {
+      if (!isAdmin || !Object.keys(data).every(k => ADMIN_EDITABLE_KEYS.includes(k))){ flashReadOnly(); return false; }
+      return true;
+    };
+    return {
+      set: (data, opts) => guard(data) ? ref.set(data, opts) : Promise.resolve(),
+      update: data => guard(data) ? ref.update(data) : Promise.resolve()
+    };
   }
   const uid = auth.currentUser.uid;
   return db.collection('progress').doc(uid).collection('items').doc(catalogId);
+}
+// Importance d'un programme POUR CE COMPTE : 'essential' (à voir absolument) | 'summary' (un résumé suffit) | rien
+function setPriorityFor(catalogId, value){
+  const cur = progress[catalogId]?.priority || null;
+  const next = cur === value ? null : value; // re-cliquer retire l'étiquette
+  progressRef(catalogId).set({ priority: next === null ? firebase.firestore.FieldValue.delete() : next }, { merge:true });
 }
 
 function toggleWatchedFor(catalogId){
@@ -1802,6 +1824,7 @@ async function refreshProgramInfo(){
 // ═══════════════════════════════════════════════════════════════
 let activeType = null;
 let activeWatched = null; // null='tout' | true='vu' | false='non vu'
+let activePrio = null; // null | 'essential' | 'summary'
 let activeOwned = null; // null='tout' | true='possédé' | false='non possédé'
 function buildFilters(){
   const types = [...new Set(catalog.map(d => d.type))];
@@ -1810,7 +1833,9 @@ function buildFilters(){
     + `<button class="fbtn ${activeWatched===true?'on':''}" onclick="toggleWatchedFilter(true)">Vu</button>`
     + `<button class="fbtn ${activeWatched===false?'on':''}" onclick="toggleWatchedFilter(false)">Non vu</button>`
     + `<button class="fbtn ${activeOwned===true?'on':''}" onclick="toggleOwnedFilter(true)">Possédé</button>`
-    + `<button class="fbtn ${activeOwned===false?'on':''}" onclick="toggleOwnedFilter(false)">Non possédé</button>`;
+    + `<button class="fbtn ${activeOwned===false?'on':''}" onclick="toggleOwnedFilter(false)">Non possédé</button>`
+    + `<button class="fbtn ${activePrio==='essential'?'on':''}" onclick="togglePrioFilter('essential')">⭐ À voir</button>`
+    + `<button class="fbtn ${activePrio==='summary'?'on':''}" onclick="togglePrioFilter('summary')">📖 Résumé</button>`;
 }
 function toggleTypeFilter(t){
   activeType = activeType === t ? null : t;
@@ -1819,6 +1844,11 @@ function toggleTypeFilter(t){
 }
 function toggleWatchedFilter(v){
   activeWatched = activeWatched === v ? null : v;
+  buildFilters();
+  render();
+}
+function togglePrioFilter(v){
+  activePrio = activePrio === v ? null : v;
   buildFilters();
   render();
 }
@@ -2014,6 +2044,7 @@ function filteredData(){
     if (activeType && d.type !== activeType) return false;
     if (activeWatched !== null && !!progress[d.id]?.watched !== activeWatched) return false;
     if (activeOwned !== null && !!progress[d.id]?.owned !== activeOwned) return false;
+    if (activePrio && progress[d.id]?.priority !== activePrio) return false;
     if (!searchMatch(d, q)) return false;
     if (currentScope === 'mine' && !isIncluded(d.id)) return false;
     return true;
@@ -2482,6 +2513,7 @@ function cardMosaic(d){
       ${isFullyWatched ? '<div class="mosaic-check">✓</div>' : ''}
       ${d._branch ? `<div class="mosaic-branch-badge" title="${String(d._branch).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}">${String(d._branch).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>` : ''}
       ${epLabel ? `<div class="mosaic-ep-badge">${epLabel}</div>` : ''}
+      ${progress[cid]?.priority ? `<div class="mosaic-prio" title="${progress[cid].priority === 'essential' ? 'À voir absolument' : 'Un résumé suffit'}">${progress[cid].priority === 'essential' ? '⭐' : '📖'}</div>` : ''}
     </div>`;
 }
 
@@ -2538,6 +2570,10 @@ function cardManage(d){
       <div class="card-studio">${d.type}</div>
       <div class="card-title" style="padding-right:0">${d.title}</div>
       <div class="card-meta">${d.year || ''} ${d.duration ? '· '+fmtDuration(d.duration, d.episodes, d) : ''}</div>
+      <div style="margin-top:6px;display:flex;gap:4px" onclick="event.stopPropagation()">
+        <button class="prio-mini ${progress[d.id]?.priority==='essential'?'on':''}" title="À voir absolument" onclick="setPriorityFor('${d.id}','essential')">⭐</button>
+        <button class="prio-mini ${progress[d.id]?.priority==='summary'?'on':''}" title="Un résumé suffit" onclick="setPriorityFor('${d.id}','summary')">📖</button>
+      </div>
     </div>`;
 }
 
@@ -2657,6 +2693,7 @@ async function openDetail(id, placementId){
   renderDetailLinks(d);
 
   syncIncludeBtn();
+  syncPrioBtns();
   const ownedBtn = document.getElementById('detailOwnedBtn');
   ownedBtn.textContent = p.owned ? '★ Possédé' : 'Marquer comme possédé';
   ownedBtn.classList.toggle('btn-primary', !!p.owned);
@@ -2834,6 +2871,14 @@ function toggleAllEpisodes(catalogId, epNums, value, fullTotal){
 }
 
 // En "Marathon total", la fiche propose d'ajouter / retirer le programme de "Mon marathon"
+function syncPrioBtns(){
+  const pr = progress[currentDetailId]?.priority || null;
+  [['detailPrioEss','essential'],['detailPrioSum','summary']].forEach(([id, v]) => {
+    const b = document.getElementById(id); if (!b) return;
+    b.classList.toggle('btn-primary', pr === v);
+    b.classList.toggle('btn-secondary', pr !== v);
+  });
+}
 function syncIncludeBtn(){
   const btn = document.getElementById('detailIncludeBtn');
   if (!btn) return;
@@ -2857,6 +2902,7 @@ function refreshDetailIfOpen(){
   if (!d) return;
   const p = progress[currentDetailId] || {};
   syncIncludeBtn();
+  syncPrioBtns();
   if (lastEpisodesCache && lastEpisodesCache.catalogId === currentDetailId){
     const activePlacement = currentDetailPlacementId ? (d.chronoPlacements||[]).find(pp => pp.id === currentDetailPlacementId) : null;
     renderEpisodeChecklist(currentDetailId, lastEpisodesCache.episodes, activePlacement?.epFrom||null, activePlacement?.epTo||null);
